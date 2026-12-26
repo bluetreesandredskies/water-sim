@@ -1,11 +1,10 @@
-"""Real-time 3D water: MLS-MPM physics + screen-space ray-traced rendering (Taichi/CUDA)."""
 import numpy as np
 import taichi as ti
 import taichi.math as tm
+from audio import Audio
 
 ti.init(arch=ti.gpu, device_memory_GB=3.0)
 
-# ---- quality (lower N_PART / SUB if slow) ----
 import sys, time
 MODE = sys.argv[1] if len(sys.argv) > 1 else 'normal'
 N_PART = {'fast': 70_000, 'high': 180_000}.get(MODE, 120_000)
@@ -24,25 +23,28 @@ J = ti.field(float, N_PART)
 gv = ti.Vector.field(3, float, (NG, NG, NG))
 gm = ti.field(float, (NG, NG, NG))
 
-bp = ti.Vector.field(3, float, NB)   # ball position
+bp = ti.Vector.field(3, float, NB)
 bv = ti.Vector.field(3, float, NB)
-bimp = ti.Vector.field(3, float, NB) # impulse received from water
+bimp = ti.Vector.field(3, float, NB)
 bcol = ti.Vector.field(3, float, NB)
-br = ti.field(float, NB)             # radius (0 = unused)
+br = ti.field(float, NB)
 bm = ti.field(float, NB)
 held = ti.field(int, ())
 
 dens = ti.field(float, N_PART)
-sp = ti.Vector.field(3, float, NS)   # spray droplets
+sp = ti.Vector.field(3, float, NS)
 sv = ti.Vector.field(3, float, NS)
 slife = ti.field(float, NS)
-hm = ti.field(float, (HM, HM))       # water height map (caustics, floating foam)
+hm = ti.field(float, (HM, HM))
 hm2 = ti.field(float, (HM, HM))
 mist = ti.field(float, (W, H))
-rx = ti.Vector.field(3, float, N_PART)   # smoothed positions, for rendering
+rx = ti.Vector.field(3, float, N_PART)
 gq = ti.Matrix.field(3, 3, float, (NG, NG, NG))
-Q = ti.Matrix.field(3, 3, float, N_PART)   # ellipsoid shape of each particle
+Q = ti.Matrix.field(3, 3, float, N_PART)
 ext = ti.field(float, N_PART)
+ps = ti.field(float, N_PART)
+impact = ti.Vector.field(4, float, ())
+flow = ti.Vector.field(4, float, ())
 lamp = ti.Vector.field(3, float, ())
 depth = ti.field(float, (W, H))
 tmp = ti.field(float, (W, H))
@@ -61,6 +63,7 @@ def reset():
         C[p] = ti.Matrix.zero(float, 3, 3)
         J[p] = 1.0
         dens[p] = 1.0
+        ps[p] = 0
     for i in slife:
         slife[i] = 0
     for b in br:
@@ -93,7 +96,6 @@ def grid_op(ro: tm.vec3, rd: tm.vec3, push: tm.vec3):
             u = gv[I] / gm[I]
             u.y -= G * DT
             pos = I.cast(float) * DX
-            # mouse stirring: a soft cylinder around the view ray
             d = (pos - ro - rd * (pos - ro).dot(rd)).norm()
             if d < 0.07 and push.norm() > 0:
                 u += (push - u) * (1 - d / 0.07) * 0.08
@@ -160,7 +162,7 @@ def balls_step():
                     bp[b][k] = hi
                     bv[b][k] = -abs(bv[b][k]) * 0.4
         bimp[b] = [0, 0, 0]
-    for a in range(NB):   # ball-ball collisions (serial)
+    for a in range(NB):
         for b in range(NB):
             if a < b and br[a] > 0 and br[b] > 0:
                 r = bp[b] - bp[a]
@@ -205,7 +207,7 @@ def spray(dt: float):
             sv[i] *= 1 - 0.8 * dt
             sp[i] += sv[i] * dt
             h = hm[int(tm.clamp(sp[i].x, 0.0, 0.99) * HM), int(tm.clamp(sp[i].z, 0.0, 0.99) * HM)]
-            if sp[i].y < h and sv[i].y < 0:   # landed: float as foam
+            if sp[i].y < h and sv[i].y < 0:
                 sp[i].y = h
                 sv[i] *= tm.vec3(0.9, 0.0, 0.9)
                 slife[i] = min(slife[i], 0.2)
@@ -222,10 +224,8 @@ def height_map():
             ti.atomic_max(hm[int(x[p].x * HM), int(x[p].z * HM)], x[p].y)
 
 
-# ---------------- rendering ----------------
 @ti.kernel
 def surface_positions():
-    """Pull each particle toward its neighbours' centre: removes lumps and spikes."""
     for I in ti.grouped(gm):
         gm[I] = 0
         gv[I] = [0, 0, 0]
@@ -253,7 +253,7 @@ def surface_positions():
         c = total / weight
         rx[p] = tm.mix(x[p], c, 0.75)
         eye = ti.Matrix.identity(float, 3)
-        if dens[p] > 0.2:   # flat in sheets, long in filaments, round in bulk
+        if dens[p] > 0.2:
             E, R = ti.sym_eig(m2 / weight - c.outer_product(c))
             sc = tm.sqrt(tm.max(tm.vec3(E[0], E[1], E[2]), 1e-8))
             sc /= (sc.x * sc.y * sc.z) ** (1.0 / 3.0)
@@ -263,7 +263,7 @@ def surface_positions():
                 D[k, k] = 1 / radii[k] ** 2
             Q[p] = R @ D @ R.transpose()
             ext[p] = radii.max()
-        else:               # lone drop: thin and stretched along its motion
+        else:
             a = RAD * 0.38
             length = a + min(v[p].norm() * 0.004, RAD * 1.6)
             u = v[p].normalized(1e-6)
@@ -302,7 +302,6 @@ def blur(src: ti.template(), dst: ti.template(), ax: int, ay: int):
 
 @ti.func
 def scene(ro, rd):
-    """Tank (tiled floor and far walls), balls and sky."""
     col, best = sky(rd), INF
     for k in range(3):
         if abs(rd[k]) > 1e-5:
@@ -328,7 +327,7 @@ def scene(ro, rd):
                             lit *= 0.4
                     d = hm[tm.clamp(int(q.x * HM), 0, HM - 1), tm.clamp(int(q.z * HM), 0, HM - 1)] - q.y
                     if d > 0.02:
-                        e = q + L * (d / max(L.y, 0.3))   # where the light entered the water
+                        e = q + L * (d / max(L.y, 0.3))
                         i = tm.clamp(int(e.x * HM), 2, HM - 3)
                         j = tm.clamp(int(e.z * HM), 2, HM - 3)
                         lap = (hm[i+2, j] + hm[i-2, j] + hm[i, j+2] + hm[i, j-2] - 4 * hm[i, j]) * (HM / 2) ** 2
@@ -384,7 +383,7 @@ def splat(cam: tm.vec3, fw: tm.vec3, rt: tm.vec3, up: tm.vec3, f: float):
 def splat_spray(cam: tm.vec3, fw: tm.vec3, rt: tm.vec3, up: tm.vec3, f: float):
     for i in slife:
         if slife[i] > 0:
-            for t in range(6):   # motion-blurred streak
+            for t in range(6):
                 q = sp[i] - sv[i] * 0.0018 * t - cam
                 z = q.dot(fw)
                 if z > 0.05:
@@ -398,7 +397,6 @@ def splat_spray(cam: tm.vec3, fw: tm.vec3, rt: tm.vec3, up: tm.vec3, f: float):
 
 @ti.kernel
 def smooth(src: ti.template(), dst: ti.template(), ax: int, ay: int, f: float):
-    """Narrow-range filter: flat, glassy surface but crisp silhouettes."""
     for i, j in src:
         d = src[i, j]
         if d < INF:
@@ -475,10 +473,60 @@ def shade(cam: tm.vec3, fw: tm.vec3, rt: tm.vec3, up: tm.vec3, f: float):
             L = (lamp[None] - pos).normalized()
             col += max(tm.reflect(rd, n).dot(L), 0.0) ** 120 * 0.9
             col = tm.mix(col, tm.vec3(0.92), min(foam[i, j], 0.6))
-            col = tm.mix(bg, col, tm.smoothstep(0.0, 0.012, thick[i, j]))   # soft thin edges
+            col = tm.mix(bg, col, tm.smoothstep(0.0, 0.012, thick[i, j]))
         col = tm.mix(col, tm.vec3(0.92, 0.95, 1.0), min(mist[i, j], 0.85))
-        col = col * (2.51 * col + 0.03) / (col * (2.43 * col + 0.59) + 0.14)  # filmic tone map
+        col = col * (2.51 * col + 0.03) / (col * (2.43 * col + 0.59) + 0.14)
         img[i, j] = tm.clamp(col, 0.0, 1.0) ** (1 / 2.2)
+
+
+@ti.kernel
+def sound_probe():
+    impact[None] = [0, 0, 0, 0]
+    flow[None] = [0, 0, 0, 0]
+    for p in x:
+        speed = v[p].norm()
+        drop = ps[p] - speed
+        if drop > 0.3:
+            e = drop * drop
+            impact[None] += tm.vec4(x[p] * e, e)
+        if speed > 0.25:
+            flow[None] += tm.vec4(x[p] * speed, speed)
+        ps[p] = speed
+
+
+def make_sounds(audio, state, pouring):
+    sound_probe()
+    now = time.perf_counter()
+    heights = hm.to_numpy()
+    for b in range(NB):
+        r = br[b]
+        if r == 0:
+            state["vy"][b], state["wet"][b] = 0.0, False
+            continue
+        pos, vy, was = bp[b].to_numpy(), bv[b][1], state["vy"][b]
+        ring = [pos + (r + 0.02) * np.array([dx, 0, dz]) for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+        h = max(heights[int(np.clip(q[0], 0, 0.99) * HM), int(np.clip(q[2], 0, 0.99) * HM)] for q in ring)
+        wet = bool(h > LO + 0.015 and pos[1] - r < h)
+        if wet and not state["wet"][b] and was < -0.5:
+            audio.play("plunk", pos, min(0.35 - was * r * 4, 1.0))
+            state["last"] = now
+        elif was < -0.5 and vy > 0 and pos[1] - r < LO + 0.02 and not wet:
+            audio.play("steel" if r < 0.05 else "wood" if r < 0.07 else "beach", pos, min(-was * 0.4, 1.0))
+        state["vy"][b], state["wet"][b] = vy, wet
+    z = impact.to_numpy()
+    e = z[3]
+    if e > 80 and e > 1.6 * state["avg"] and now - state["last"] > 0.6:
+        strength = float(np.clip(np.sqrt(e / 3000), 0.2, 1.0))
+        audio.play("big" if strength > 0.55 else "small", z[:3] / e, strength)
+        state["last"] = now
+    state["avg"] = 0.85 * state["avg"] + 0.15 * e
+    f = flow.to_numpy()
+    if pouring:
+        audio.set_flow((0.7, 0.15, 0.5), 0.8)
+    elif f[3] > 1:
+        audio.set_flow(f[:3] / f[3], float(min(f[3] / 200000, 0.5)))
+    else:
+        audio.set_flow((0.5, 0.1, 0.5), 0.0)
 
 
 def add_ball(radius, density, color):
@@ -493,15 +541,17 @@ def add_ball(radius, density, color):
 
 
 def sort_particles():
-    """Keep neighbours close in GPU memory: a large speed-up."""
     c = (x.to_numpy() * NG).astype(np.int32)
     order = np.argsort((c[:, 0] * NG + c[:, 1]) * NG + c[:, 2])
-    for field in (x, v, C, J, dens):
+    for field in (x, v, C, J, dens, ps):
         field.from_numpy(field.to_numpy()[order])
 
 
 def main():
     reset()
+    audio = Audio()
+    audio.start()
+    state = {"vy": [0.0] * NB, "wet": [False] * NB, "avg": 0.0, "last": 0.0}
     lamp[None] = [0.7, 0.75, 0.3]
     window = ti.ui.Window("Water", (1280, 720), vsync=False)
     canvas = window.get_canvas()
@@ -512,11 +562,12 @@ def main():
     paused, grab, grab_z, was_down, frame = False, -1, 0.0, False, 0
     print("LMB: drag ball / stir water | RMB: rotate | W/S: zoom | 1 wood  2 steel  3 beach ball  4 water blob")
     print("Lamp: drag it, or arrow keys, Q/E for height")
-    print("SPACE: pour | C: remove balls | R: reset | P: pause | ESC: quit")
+    print("SPACE: pour | C: remove balls | R: reset | P: pause | M: mute | ESC: quit")
     while window.running:
         for e in window.get_events(ti.ui.PRESS):
             if e.key == ti.ui.ESCAPE: window.running = False
             elif e.key == "r": reset(); grab = -1
+            elif e.key == "m": audio.muted = not audio.muted
             elif e.key == "p": paused = not paused
             elif e.key == "4": emit([0.65, 0.75, 0.5], 0.09, [0, -1.5, 0], 6000)
             elif e.key == "c": br.fill(0); grab = -1
@@ -573,6 +624,9 @@ def main():
         was_down = down
 
         t0 = time.perf_counter()
+        audio.listener(cam, rt, fw)
+        if paused:
+            audio.set_flow((0.5, 0.1, 0.5), 0.0)
         if not paused:
             if frame % 25 == 0:
                 sort_particles()
@@ -589,6 +643,7 @@ def main():
             height_map()
             blur(hm, hm2, 1, 0); blur(hm2, hm, 0, 1)
             spray(SUB * DT)
+            make_sounds(audio, state, window.is_pressed(ti.ui.SPACE))
 
         args = (cam.tolist(), fw.tolist(), rt.tolist(), up.tolist(), f)
         ti.sync()

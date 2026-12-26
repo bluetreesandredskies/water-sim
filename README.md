@@ -26,6 +26,7 @@
 | 🧪 **Physics** | MLS-MPM with APIC transfers, 120,000 particles by default |
 | 💎 **Rendering** | Reflection, refraction, absorption and caustic-style light |
 | 💦 **Detail** | Stretched and flattened particle surfaces, spray and foam |
+| 🔊 **Sound** | Synthesized splashes positioned relative to the camera (headphones recommended) |
 | 🎮 **Interaction** | Stir, pour, throw balls and drag the lamp |
 
 ## 🚀 Quick start
@@ -66,6 +67,7 @@ Presets also change the amount of water. Developed on an RTX 3050 6 GB laptop wi
 | <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> | Drop a wood, steel or beach ball |
 | <kbd>4</kbd> | Drop a block of water |
 | <kbd>Space</kbd> | Pour a stream (recycles existing water) |
+| <kbd>M</kbd> | Mute or unmute sound |
 | <kbd>C</kbd> <kbd>R</kbd> <kbd>P</kbd> <kbd>Esc</kbd> | Clear balls, reset water, pause, quit |
 
 ## 🔬 The physics
