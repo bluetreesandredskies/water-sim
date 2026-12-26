@@ -1,48 +1,85 @@
-# 💧 Interactive 3D Water Simulator
+<div align="center">
 
-A GPU water sandbox written in Python with [Taichi](https://www.taichi-lang.org/). Splash it, stir it, pour it, drop objects in and move the lamp around.
+# 🌊 water-sim
 
-<!-- Add your own capture, then uncomment: ![demo](docs/demo.gif) -->
+**A real-time, interactive 3D water sandbox that runs on your GPU**
 
-## Features
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![Taichi](https://img.shields.io/badge/Taichi-1.7.4-000000)
+![CUDA](https://img.shields.io/badge/GPU-CUDA-76B900?logo=nvidia&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-blue)
 
-- 3D fluid simulation using MLS-MPM (120,000 particles by default)
-- Balls of different densities that float or sink and push the water
-- Screen-space water rendering with reflection, refraction and depth-based absorption
-- Anisotropic particle shapes for sheets and strands
-- Spray and foam particles
-- Movable lamp with ball shadows and caustic-style light patterns
+<img src="docs/demo.gif" alt="Water collapsing and splashing around a floating ball" width="720">
 
-## Getting started
+<sub>Frames from the simulator, rendered offline on a CPU. Playback speed is not a performance measure.</sub>
 
-Developed for an NVIDIA RTX 3050 6 GB laptop (Intel Core 5 210H) on Windows. You need a recent NVIDIA driver and 64-bit Python 3.12. The CUDA Toolkit is not required.
+[Quick start](#-quick-start) · [Controls](#-controls) · [Physics](#-the-physics) · [Experiments](#-experiments) · [Roadmap](#-roadmap)
+
+</div>
+
+---
+
+## ✨ Highlights
+
+| | |
+|---|---|
+| 🧪 **Physics** | MLS-MPM with APIC transfers, 120,000 particles by default |
+| 💎 **Rendering** | Reflection, refraction, absorption and caustic-style light |
+| 💦 **Detail** | Stretched and flattened particle surfaces, spray and foam |
+| 🎮 **Interaction** | Stir, pour, throw balls and drag the lamp |
+
+## 🚀 Quick start
+
+> [!IMPORTANT]
+> You need an NVIDIA GPU with a recent driver and 64-bit **Python 3.12**. The CUDA Toolkit is not required.
 
 ```bash
 git clone https://github.com/bluetreesandredskies/water-sim.git
 cd water-sim
 py -3.12 -m pip install -r requirements.txt
-py -3.12 water_sim.py          # 120k particles
-py -3.12 water_sim.py fast     # 70k particles
-py -3.12 water_sim.py high     # 180k particles
+py -3.12 water_sim.py
 ```
 
-On Linux, use `python3.12` instead of `py -3.12`. The presets also change the amount of water.
+On Linux, use `python3.12` instead of `py -3.12`.
 
-## Controls
+<details>
+<summary><b>⚙️ Quality presets</b></summary>
+
+| Command | Particles |
+|---|---|
+| `py -3.12 water_sim.py fast` | 70,000 |
+| `py -3.12 water_sim.py` | 120,000 |
+| `py -3.12 water_sim.py high` | 180,000 |
+
+Presets also change the amount of water. Developed on an RTX 3050 6 GB laptop with an Intel Core 5 210H.
+</details>
+
+## 🎮 Controls
 
 | Input | Action |
 |---|---|
-| Left-drag a ball or the lamp | Move it (balls can be thrown) |
-| Left-drag elsewhere | Stir the water |
-| Right-drag | Rotate the camera |
-| W / S | Zoom |
-| Arrow keys, Q / E | Move the lamp, lower / raise it |
-| 1 / 2 / 3 | Drop a wood / steel / beach ball |
-| 4 | Drop a blob of water |
-| Space | Pour a stream (recycles existing water) |
-| C / R / P / Esc | Clear balls / reset water / pause / quit |
+| <kbd>Left drag</kbd> | Move a ball or the lamp, or stir the water |
+| <kbd>Right drag</kbd> | Rotate the camera |
+| <kbd>W</kbd> <kbd>S</kbd> | Zoom |
+| <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Move the lamp |
+| <kbd>Q</kbd> <kbd>E</kbd> | Lower or raise the lamp |
+| <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> | Drop a wood, steel or beach ball |
+| <kbd>4</kbd> | Drop a block of water |
+| <kbd>Space</kbd> | Pour a stream (recycles existing water) |
+| <kbd>C</kbd> <kbd>R</kbd> <kbd>P</kbd> <kbd>Esc</kbd> | Clear balls, reset water, pause, quit |
 
-## The physics
+## 🔬 The physics
+
+```mermaid
+flowchart LR
+  P[Particles] -->|mass, momentum, stress| G[Grid]
+  G -->|gravity, walls, objects| G
+  G -->|velocity, gradient| P
+  P --> S[Fit ellipsoids] --> F[Filter surface] --> R[Shade]
+```
+
+<details>
+<summary><b>📐 Show the equations</b></summary>
 
 Water obeys conservation of mass and momentum:
 
@@ -80,25 +117,21 @@ J_p \leftarrow J_p\,(1 + \Delta t\,\mathrm{tr}\,\mathbf{C}_p)
 ```
 
 The weights `w` are quadratic B-splines. Impulses removed from the grid at a ball's surface are applied back to the ball.
+</details>
 
-### Rendering
+<details>
+<summary><b>🖼️ Show the rendering methods</b></summary>
 
-```mermaid
-flowchart LR
-  A[Particles] --> B[Smooth and fit ellipsoids]
-  B --> C[Depth and thickness]
-  C --> D[Filter surface]
-  D --> E[Shade]
-```
-
-- **Refraction:** Snell's law with water's index of 1.333
+- **Refraction:** Snell's law with a refractive index of 1.333
 - **Reflectance:** Schlick's approximation of Fresnel
-- **Color:** Beer–Lambert absorption, `I = I₀·exp(-kd)`, strongest in red
+- **Color:** Beer–Lambert absorption, strongest in red
 - **Caustics:** estimated from the curvature of a water height map
+</details>
 
-## How realistic is it?
+## ⚖️ Real water vs. this project
 
-This is a real-time visual simulation, **not a validated engineering (CFD) tool**.
+> [!NOTE]
+> This is a visual simulation built on real physics, **not a validated CFD tool**.
 
 | Aspect | Real water | This project |
 |---|---|---|
@@ -109,7 +142,7 @@ This is a real-time visual simulation, **not a validated engineering (CFD) tool*
 | Objects | Full rigid-body motion | Spheres only, no rotation |
 | Time | Real time | Runs in slow motion |
 
-## Experiments to try
+## 🧪 Experiments
 
 Change one value at a time near the top of `water_sim.py` and record what happens.
 
@@ -122,18 +155,23 @@ Change one value at a time near the top of `water_sim.py` and record what happen
 
 Large changes can make the simulation unstable.
 
-## Roadmap
+## 🗺️ Roadmap
 
-- [ ] Publish FPS benchmarks for each preset
-- [ ] Surface tension
+**Next**
+- [ ] FPS benchmarks for each preset
 - [ ] Boxes and imported meshes, with rotation
-- [ ] Sparse or finer grid for thinner sheets
 - [ ] Better foam and bubbles
-- [ ] Offline "cinematic" video export
-- [ ] Validate against a dam-break experiment
-- [ ] Explore a C++ / Vulkan or CUDA version
 
-## References
+**Later**
+- [ ] Surface tension
+- [ ] Sparse or finer grid for thinner sheets
+- [ ] Offline cinematic video export
+
+**Research**
+- [ ] Validate against a dam-break experiment
+- [ ] Explore a C++ with Vulkan or CUDA version
+
+## 📚 References
 
 - Hu et al., *A Moving Least Squares Material Point Method* (SIGGRAPH 2018)
 - Jiang et al., *The Affine Particle-In-Cell Method* (SIGGRAPH 2015)
@@ -142,10 +180,10 @@ Large changes can make the simulation unstable.
 
 The surface filter, anisotropy and spray here are simplified versions of published ideas.
 
-## Contributing
+## 🤝 Contributing
 
 Issues and pull requests are welcome. For performance reports, include your GPU, preset, and the **sim** and **render** times shown in the window.
 
-## License
+## 📄 License
 
 [MIT](LICENSE)
